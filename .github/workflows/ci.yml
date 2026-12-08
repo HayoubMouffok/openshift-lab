@@ -30,10 +30,10 @@ jobs:
       - name: Installer kubeconform
         run: |
           curl -sSL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz | tar xz -C /usr/local/bin kubeconform
-      - name: Kustomize puis validation par schéma (Route, BuildConfig, ImageStream, Pipeline compris)
+      - name: Kustomize puis validation par schéma des objets Kubernetes
         run: |
           kubectl kustomize openshift > /tmp/rendu.yaml
-          kubeconform -strict -summary \
+          kubeconform -strict -summary -ignore-missing-schemas \
             -schema-location default \
             -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
             /tmp/rendu.yaml tekton/

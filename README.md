@@ -29,7 +29,7 @@ GitHub ──push──> GitHub Actions : tests, validation des manifestes, imag
 | Vérification | Comment |
 |---|---|
 | Application | tests pytest |
-| Manifestes | `kustomize` puis validation par schéma (Route, BuildConfig, ImageStream, Pipeline compris) |
+| Manifestes | `kustomize` puis validation par schéma des objets Kubernetes ; les objets OpenShift et Tekton sont validés par le cluster au déploiement |
 | Sécurité | pas de root, pas d'UID fixe, capacités retirées, limites de ressources, redirection HTTPS |
 | Image | démarre sous un UID arbitraire (1000740000:0), comme sur OpenShift |
 | Cluster (si configuré) | pipeline Tekton réussi, route HTTPS joignable, HTTP redirigé, pod sous UID aléatoire avec la SCC `restricted-v2`, 2 réplicas prêts |
