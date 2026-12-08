@@ -1,0 +1,14 @@
+# Exposition HTTPS par le routeur OpenShift ; HTTP redirigé vers HTTPS
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: api
+spec:
+  to:
+    kind: Service
+    name: api
+  port:
+    targetPort: 8080
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect

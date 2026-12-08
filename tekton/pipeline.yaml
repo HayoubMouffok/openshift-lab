@@ -1,0 +1,48 @@
+# Pipeline OpenShift Pipelines (Tekton) : tests, construction de l'image dans le cluster, déploiement vérifié
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: api
+spec:
+  params:
+    - name: depot
+      default: https://github.com/HayoubMouffok/openshift-lab
+    - name: revision
+      default: main
+  tasks:
+    - name: tests
+      params:
+        - { name: depot, value: $(params.depot) }
+        - { name: revision, value: $(params.revision) }
+      taskSpec:
+        params:
+          - name: depot
+          - name: revision
+        steps:
+          - name: pytest
+            image: registry.access.redhat.com/ubi9/python-311:latest
+            script: |
+              set -e
+              git clone --depth 1 --branch "$(params.revision)" "$(params.depot)" /tmp/src
+              cd /tmp/src/app
+              pip install --quiet -r requirements.txt pytest
+              python -m pytest -q
+    - name: image
+      runAfter: [tests]
+      taskSpec:
+        steps:
+          - name: start-build
+            image: image-registry.openshift-image-registry.svc:5000/openshift/cli:latest
+            script: |
+              set -e
+              oc start-build api --follow --wait
+    - name: deploiement
+      runAfter: [image]
+      taskSpec:
+        steps:
+          - name: rollout
+            image: image-registry.openshift-image-registry.svc:5000/openshift/cli:latest
+            script: |
+              set -e
+              sleep 5
+              oc rollout status deploy/api --timeout=180s

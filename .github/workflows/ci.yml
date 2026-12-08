@@ -1,0 +1,109 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Tests de l'application
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r app/requirements.txt pytest
+      - run: python -m pytest -q
+        working-directory: app
+
+  manifestes:
+    name: Validation des manifestes OpenShift et Tekton
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Installer kubeconform
+        run: |
+          curl -sSL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz | tar xz -C /usr/local/bin kubeconform
+      - name: Kustomize puis validation par schéma (Route, BuildConfig, ImageStream, Pipeline compris)
+        run: |
+          kubectl kustomize openshift > /tmp/rendu.yaml
+          kubeconform -strict -summary \
+            -schema-location default \
+            -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+            /tmp/rendu.yaml tekton/
+      - name: Règles de sécurité OpenShift (pas de root, pas d'UID fixe, capacités retirées)
+        run: |
+          python3 - <<'PY'
+          import yaml
+          docs = [d for d in yaml.safe_load_all(open("/tmp/rendu.yaml")) if d]
+          dep = next(d for d in docs if d["kind"] == "Deployment")
+          pod = dep["spec"]["template"]["spec"]
+          c = pod["containers"][0]
+          assert pod["securityContext"]["runAsNonRoot"] is True
+          assert "runAsUser" not in pod["securityContext"] and "runAsUser" not in c["securityContext"], "UID fixe interdit"
+          assert c["securityContext"]["capabilities"]["drop"] == ["ALL"]
+          assert c["securityContext"]["allowPrivilegeEscalation"] is False
+          assert c["resources"]["limits"], "limites de ressources manquantes"
+          route = next(d for d in docs if d["kind"] == "Route")
+          assert route["spec"]["tls"]["insecureEdgeTerminationPolicy"] == "Redirect"
+          print("Règles de sécurité respectées")
+          PY
+
+  image:
+    name: Image compatible avec un UID arbitraire
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Construire l'image
+        run: docker build -t api:test -f app/Containerfile app
+      - name: Démarrer avec un UID aléatoire, comme OpenShift
+        run: |
+          docker run -d --name api --user 1000740000:0 -p 8080:8080 api:test
+          for _ in $(seq 1 20); do curl -sf localhost:8080/sante && break; sleep 1; done
+          curl -sf localhost:8080/ | grep -q '"uid":1000740000'
+          echo "L'application tourne sous un UID arbitraire non root"
+
+  deploiement:
+    name: Déploiement sur OpenShift (Developer Sandbox)
+    needs: [tests, manifestes, image]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      OPENSHIFT_SERVER: ${{ secrets.OPENSHIFT_SERVER }}
+      OPENSHIFT_TOKEN: ${{ secrets.OPENSHIFT_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cluster configuré ?
+        id: cluster
+        run: echo "ok=$([ -n "$OPENSHIFT_TOKEN" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - name: Installer oc et tkn
+        if: steps.cluster.outputs.ok == 'true'
+        uses: redhat-actions/openshift-tools-installer@v1
+        with:
+          oc: "4"
+          tkn: latest
+      - name: Connexion, manifestes et pipeline Tekton
+        if: steps.cluster.outputs.ok == 'true'
+        run: |
+          oc login --token="$OPENSHIFT_TOKEN" --server="$OPENSHIFT_SERVER" >/dev/null
+          oc apply -k openshift/
+          oc apply -f tekton/pipeline.yaml
+          run=$(oc create -f tekton/pipelinerun.yaml -o name)
+          oc wait "$run" --for=condition=Succeeded --timeout=900s || { tkn pr logs "${run#*/}" || true; exit 1; }
+      - name: Vérifications sur le cluster
+        if: steps.cluster.outputs.ok == 'true'
+        run: |
+          hote=$(oc get route api -o jsonpath='{.spec.host}')
+          curl -sf "https://$hote/sante"
+          [ "$(curl -s -o /dev/null -w '%{http_code}' "http://$hote/sante")" = 302 ] && echo "HTTP redirigé vers HTTPS"
+          uid=$(curl -s "https://$hote/" | python3 -c "import json,sys; print(json.load(sys.stdin)['uid'])")
+          [ "$uid" != 0 ] && echo "Pod lancé sous l'UID aléatoire $uid"
+          scc=$(oc get pod -l app=api -o jsonpath='{.items[0].metadata.annotations.openshift\.io/scc}')
+          [ "$scc" = restricted-v2 ] && echo "SCC appliquée : $scc"
+          [ "$(oc get deploy api -o jsonpath='{.status.readyReplicas}')" -ge 2 ] && echo "2 réplicas prêts"

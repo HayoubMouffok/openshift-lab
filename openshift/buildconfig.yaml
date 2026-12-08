@@ -1,0 +1,25 @@
+# Construction de l'image dans le cluster, depuis le dépôt Git (registre interne d'OpenShift)
+apiVersion: build.openshift.io/v1
+kind: BuildConfig
+metadata:
+  name: api
+spec:
+  source:
+    type: Git
+    git:
+      uri: https://github.com/HayoubMouffok/openshift-lab
+      ref: main
+    contextDir: app
+  strategy:
+    type: Docker
+    dockerStrategy:
+      dockerfilePath: Containerfile
+  output:
+    to:
+      kind: ImageStreamTag
+      name: api:latest
+  resources:
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  runPolicy: Serial

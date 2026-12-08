@@ -1,0 +1,9 @@
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  generateName: api-
+spec:
+  pipelineRef:
+    name: api
+  taskRunTemplate:
+    serviceAccountName: pipeline
